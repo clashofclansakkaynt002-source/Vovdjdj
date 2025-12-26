@@ -1,0 +1,334 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Striker Pro: Ultra Edition</title>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Goldman:wght@400;700&display=swap');
+
+        body {
+            margin: 0; overflow: hidden; background: #061a06;
+            font-family: 'Goldman', sans-serif; touch-action: none;
+            user-select: none; -webkit-user-select: none;
+        }
+
+        /* Інтерфейс (HUD) */
+        #ui-layer {
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+            pointer-events: none; z-index: 10;
+        }
+
+        .stats {
+            position: absolute; top: 20px; left: 20px; color: #fff;
+            background: rgba(0,0,0,0.5); padding: 10px 20px;
+            border-left: 4px solid #0ff; border-radius: 4px;
+        }
+
+        /* Джойстик */
+        #joy-base {
+            position: absolute; bottom: 50px; left: 50px;
+            width: 100px; height: 100px; background: rgba(255,255,255,0.05);
+            border: 2px solid rgba(0, 255, 255, 0.3); border-radius: 50%;
+            pointer-events: auto; backdrop-filter: blur(5px);
+        }
+        #joy-stick {
+            position: absolute; top: 50%; left: 50%;
+            width: 44px; height: 44px; background: radial-gradient(circle, #0ff, #008888);
+            border-radius: 50%; transform: translate(-50%, -50%);
+            box-shadow: 0 0 20px #0ff;
+        }
+
+        /* Кнопка удару */
+        #shoot-btn {
+            position: absolute; bottom: 50px; right: 50px;
+            width: 100px; height: 100px; background: radial-gradient(circle, #ff0055, #660011);
+            border-radius: 50%; border: 3px solid #fff;
+            display: flex; justify-content: center; align-items: center;
+            color: white; font-weight: bold; pointer-events: auto;
+            box-shadow: 0 0 30px rgba(255,0,85,0.5); transition: 0.1s;
+        }
+        #shoot-btn:active { transform: scale(0.9); }
+
+        /* Шкала сили */
+        #power-box {
+            position: absolute; bottom: 160px; right: 88px;
+            width: 24px; height: 150px; background: rgba(0,0,0,0.6);
+            border: 2px solid #fff; border-radius: 12px; overflow: hidden;
+        }
+        #power-fill {
+            width: 100%; height: 0%; background: linear-gradient(to top, #0f0, #ff0, #f00);
+            position: absolute; bottom: 0; transition: height 0.05s;
+        }
+
+        /* Повідомлення замість alert */
+        #msg-overlay {
+            position: absolute; top: 30%; left: 50%; transform: translate(-50%, -50%);
+            color: #fff; font-size: 40px; text-align: center; font-weight: bold;
+            text-shadow: 0 0 20px #000; opacity: 0; transition: 0.3s; pointer-events: none;
+        }
+
+        /* Екрани */
+        .screen {
+            position: absolute; inset: 0; background: radial-gradient(circle, #002200, #000);
+            display: flex; flex-direction: column; justify-content: center;
+            align-items: center; z-index: 100; text-align: center; color: white;
+        }
+        .btn {
+            padding: 15px 50px; font-family: 'Goldman'; font-size: 24px;
+            background: #0ff; border: none; cursor: pointer; color: #000;
+            clip-path: polygon(15% 0, 100% 0, 85% 100%, 0 100%);
+            margin-top: 20px; font-weight: bold;
+        }
+
+        canvas { display: block; }
+    </style>
+</head>
+<body>
+
+<div id="ui-layer">
+    <div class="stats">
+        SCORE: <span id="score">0</span><br>
+        LEVEL: <span id="lvl">1</span>
+    </div>
+    <div id="msg-overlay">GOAL!</div>
+    <div id="power-box"><div id="power-fill"></div></div>
+    <div id="joy-base"><div id="joy-stick"></div></div>
+    <div id="shoot-btn">KICK</div>
+</div>
+
+<div id="menu" class="screen">
+    <h1 style="font-size: 12vw; margin: 0; letter-spacing: 5px;">STRIKER<br><span style="color: #0ff;">PRO</span></h1>
+    <p>ЦІЛЬСЯ ДЖОЙСТИКОМ • ТРИМАЙ KICK ДЛЯ СИЛИ</p>
+    <button class="btn" onclick="startGame()">START GAME</button>
+</div>
+
+<canvas id="gameCanvas"></canvas>
+
+<script>
+    const canvas = document.getElementById('gameCanvas');
+    const ctx = canvas.getContext('2d');
+    
+    let gameActive = false;
+    let score = 0;
+    let level = 1;
+    let power = 0;
+    let isCharging = false;
+    let particles = [];
+
+    const joy = { active: false, x: 0, y: 0 };
+    const stick = document.getElementById('joy-stick');
+    const msgOverlay = document.getElementById('msg-overlay');
+
+    let ball = { x: 0, y: 0, z: 1, vx: 0, vy: 0, vz: 0, r: 18 };
+    let keeper = { x: 0, targetX: 0, speed: 2.5 };
+    const goal = { w: 320, h: 180, y: 150 };
+
+    function init() {
+        canvas.width = window.innerWidth;
+        canvas.height = window.innerHeight;
+        resetBall();
+    }
+
+    function resetBall() {
+        ball = { 
+            x: canvas.width / 2, 
+            y: canvas.height - 150, 
+            z: 1, 
+            vx: 0, vy: 0, vz: 0, r: 20 
+        };
+        power = 0;
+        updatePowerBar();
+    }
+
+    function startGame() {
+        gameActive = true;
+        document.getElementById('menu').style.display = 'none';
+        init();
+    }
+
+    // КЕРУВАННЯ
+    const handleMove = (ex, ey) => {
+        if (!joy.active) return;
+        const base = document.getElementById('joy-base').getBoundingClientRect();
+        const centerX = base.left + 50;
+        const centerY = base.top + 50;
+        let dx = ex - centerX;
+        let dy = ey - centerY;
+        const dist = Math.min(40, Math.sqrt(dx*dx + dy*dy));
+        const angle = Math.atan2(dy, dx);
+        joy.x = (Math.cos(angle) * dist) / 40;
+        joy.y = (Math.sin(angle) * dist) / 40;
+        stick.style.left = `calc(50% + ${joy.x * 40}px)`;
+        stick.style.top = `calc(50% + ${joy.y * 40}px)`;
+    };
+
+    window.addEventListener('touchstart', e => { if(e.target.id === 'joy-base') joy.active = true; });
+    window.addEventListener('touchmove', e => handleMove(e.touches[0].clientX, e.touches[0].clientY));
+    window.addEventListener('touchend', () => { 
+        joy.active = false; joy.x = 0; joy.y = 0;
+        stick.style.left = '50%'; stick.style.top = '50%';
+    });
+
+    const kickBtn = document.getElementById('shoot-btn');
+    kickBtn.addEventListener('touchstart', () => { if(ball.vz === 0) isCharging = true; });
+    kickBtn.addEventListener('touchend', () => { if(isCharging) { shoot(); isCharging = false; } });
+
+    function shoot() {
+        ball.vx = joy.x * 15;
+        ball.vy = -(power / 3.5) - 6;
+        ball.vz = -0.018;
+        createParticles(ball.x, ball.y, '#fff', 10);
+    }
+
+    function showMsg(txt, color) {
+        msgOverlay.innerText = txt;
+        msgOverlay.style.color = color;
+        msgOverlay.style.opacity = 1;
+        msgOverlay.style.top = '30%';
+        setTimeout(() => { msgOverlay.style.opacity = 0; msgOverlay.style.top = '25%'; }, 1000);
+    }
+
+    function createParticles(x, y, color, count) {
+        for(let i=0; i<count; i++) {
+            particles.push({
+                x, y, 
+                vx: (Math.random()-0.5)*10, 
+                vy: (Math.random()-0.5)*10, 
+                life: 1, 
+                color
+            });
+        }
+    }
+
+    function update() {
+        if (!gameActive) return;
+
+        if (isCharging) {
+            power = Math.min(100, power + 2.5);
+            updatePowerBar();
+        }
+
+        if (ball.vz !== 0) {
+            ball.x += ball.vx;
+            ball.y += ball.vy;
+            ball.z += ball.vz;
+            ball.vy += 0.4; // Гравітація
+
+            if (ball.y > canvas.height - 120 && ball.z > 0.4) {
+                ball.y = canvas.height - 120;
+                ball.vy *= -0.5;
+                createParticles(ball.x, ball.y, '#55ff55', 3);
+            }
+
+            if (ball.z <= 0.35) checkResult();
+        }
+
+        // Логіка воротаря (стає розумнішим з рівнями)
+        let goalLeft = canvas.width/2 - goal.w/2;
+        let target = ball.vz !== 0 ? ball.x : canvas.width/2 + Math.sin(Date.now()/500)*100;
+        keeper.x += (target - keeper.x) * (0.05 + level*0.01);
+        
+        // Оновлення частинок
+        particles.forEach((p, i) => {
+            p.x += p.vx; p.y += p.vy; p.life -= 0.02;
+            if(p.life <= 0) particles.splice(i, 1);
+        });
+    }
+
+    function checkResult() {
+        const gx = canvas.width/2 - goal.w/2;
+        const inGoal = ball.x > gx && ball.x < gx + goal.w && ball.y > goal.y && ball.y < goal.y + goal.h;
+        const saved = Math.abs(ball.x - keeper.x) < 50 && Math.abs(ball.y - (goal.y + goal.h/2)) < 80;
+
+        if (inGoal && !saved) {
+            score += 10; level++; 
+            showMsg("GOAAAL!!! 🔥", "#0ff");
+            createParticles(ball.x, ball.y, '#ff0', 20);
+        } else if (saved) {
+            showMsg("SAVED! 🧤", "#ff0");
+            createParticles(ball.x, ball.y, '#f00', 15);
+        } else {
+            showMsg("MISS! 💨", "#fff");
+        }
+        
+        document.getElementById('score').innerText = score;
+        document.getElementById('lvl').innerText = level;
+        setTimeout(resetBall, 1000);
+        ball.vz = 0; // Зупинка перевірки
+    }
+
+    function updatePowerBar() {
+        document.getElementById('power-fill').style.height = power + '%';
+    }
+
+    function draw() {
+        // Фон (Градієнт поля)
+        let grd = ctx.createLinearGradient(0, 0, 0, canvas.height);
+        grd.addColorStop(0, "#002200");
+        grd.addColorStop(1, "#004400");
+        ctx.fillStyle = grd;
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+        // Малюємо траву (смуги)
+        ctx.fillStyle = "rgba(0,0,0,0.1)";
+        for(let i=0; i<canvas.height; i+=60) {
+            if((i/60)%2==0) ctx.fillRect(0, i, canvas.width, 30);
+        }
+
+        // Ворота
+        const gx = canvas.width/2 - goal.w/2;
+        ctx.strokeStyle = "#fff";
+        ctx.lineWidth = 8;
+        ctx.strokeRect(gx, goal.y, goal.w, goal.h);
+        
+        // Сітка
+        ctx.lineWidth = 1; ctx.strokeStyle = "rgba(255,255,255,0.15)";
+        for(let i=0; i<goal.w; i+=20) {
+            ctx.beginPath(); ctx.moveTo(gx+i, goal.y); ctx.lineTo(gx+i, goal.y+goal.h); ctx.stroke();
+        }
+        for(let i=0; i<goal.h; i+=20) {
+            ctx.beginPath(); ctx.moveTo(gx, goal.y+i); ctx.lineTo(gx+goal.w, goal.y+i); ctx.stroke();
+        }
+
+        // Воротар (Малюємо як фігуру)
+        ctx.fillStyle = "#ff0";
+        ctx.shadowBlur = 15; ctx.shadowColor = "#ff0";
+        ctx.fillRect(keeper.x - 25, goal.y + goal.h - 100, 50, 100);
+        ctx.shadowBlur = 0;
+
+        // Частинки
+        particles.forEach(p => {
+            ctx.fillStyle = p.color;
+            ctx.globalAlpha = p.life;
+            ctx.fillRect(p.x, p.y, 4, 4);
+        });
+        ctx.globalAlpha = 1;
+
+        // М'яч
+        const sz = ball.r * ball.z;
+        // Тінь м'яча
+        ctx.fillStyle = "rgba(0,0,0,0.4)";
+        ctx.beginPath(); ctx.ellipse(ball.x, canvas.height-120, sz*1.5, sz/2, 0, 0, Math.PI*2); ctx.fill();
+        
+        // Тіло м'яча з градієнтом
+        let bGrd = ctx.createRadialGradient(ball.x-sz/3, ball.y-sz/3, sz/4, ball.x, ball.y, sz);
+        bGrd.addColorStop(0, "#fff");
+        bGrd.addColorStop(1, "#999");
+        ctx.fillStyle = bGrd;
+        ctx.beginPath(); ctx.arc(ball.x, ball.y, sz, 0, Math.PI*2); ctx.fill();
+        ctx.strokeStyle = "#000"; ctx.lineWidth = 2; ctx.stroke();
+    }
+
+    function frame() {
+        update();
+        draw();
+        requestAnimationFrame(frame);
+    }
+
+    window.addEventListener('resize', init);
+    init();
+    frame();
+</script>
+</body>
+</html>
